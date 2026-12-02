@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "usbd_core.h"
+#include "ram_code.h"
 #ifdef CONFIG_USBDEV_EP0_THREAD
 #include "usb_osal.h"
 
@@ -83,7 +84,7 @@ USB_NOCACHE_RAM_SECTION struct usbd_core_priv {
 
 struct usbd_bus g_usbdev_bus[CONFIG_USBDEV_MAX_BUS];
 
-static void usbd_class_event_notify_handler(uint8_t busid, uint8_t event, void *arg);
+static RAM_CODE void usbd_class_event_notify_handler(uint8_t busid, uint8_t event, void *arg);
 
 static void usbd_print_setup(struct usb_setup_packet *setup)
 {
@@ -331,7 +332,7 @@ static bool usbd_get_descriptor(uint8_t busid, uint16_t type_index, uint8_t **da
  *
  * @return true if successfully configured false if error or unconfigured
  */
-static bool usbd_set_configuration(uint8_t busid, uint8_t config_index, uint8_t alt_setting)
+static RAM_CODE bool usbd_set_configuration(uint8_t busid, uint8_t config_index, uint8_t alt_setting)
 {
     uint8_t cur_alt_setting = 0xFF;
     uint8_t cur_config = 0xFF;
@@ -398,7 +399,7 @@ static bool usbd_set_configuration(uint8_t busid, uint8_t config_index, uint8_t 
  *
  * @return true if successfully configured false if error or unconfigured
  */
-static bool usbd_set_interface(uint8_t busid, uint8_t iface, uint8_t alt_setting)
+static RAM_CODE bool usbd_set_interface(uint8_t busid, uint8_t iface, uint8_t alt_setting)
 {
     const uint8_t *if_desc = NULL;
     struct usb_endpoint_descriptor *ep_desc;
@@ -740,7 +741,7 @@ static bool usbd_std_endpoint_req_handler(uint8_t busid, struct usb_setup_packet
  *
  * @return true if the request was handled successfully
  */
-static int usbd_standard_request_handler(uint8_t busid, struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
+static RAM_CODE int usbd_standard_request_handler(uint8_t busid, struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
 {
     int rc = 0;
 
@@ -784,7 +785,7 @@ static int usbd_standard_request_handler(uint8_t busid, struct usb_setup_packet 
  *
  * @return true if the request was handled successfully
  */
-static int usbd_class_request_handler(uint8_t busid, struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
+static RAM_CODE int usbd_class_request_handler(uint8_t busid, struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
 {
     if ((setup->bmRequestType & USB_REQUEST_RECIPIENT_MASK) == USB_REQUEST_RECIPIENT_INTERFACE) {
         for (uint8_t i = 0; i < g_usbd_core[busid].intf_offset; i++) {
@@ -816,7 +817,7 @@ static int usbd_class_request_handler(uint8_t busid, struct usb_setup_packet *se
  *
  * @return true if the request was handled successfully
  */
-static int usbd_vendor_request_handler(uint8_t busid, struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
+static RAM_CODE int usbd_vendor_request_handler(uint8_t busid, struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
 {
     uint32_t desclen;
 
@@ -898,7 +899,7 @@ static int usbd_vendor_request_handler(uint8_t busid, struct usb_setup_packet *s
  *
  * @return true if the request was handles successfully
  */
-static bool usbd_setup_request_handler(uint8_t busid, struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
+static RAM_CODE bool usbd_setup_request_handler(uint8_t busid, struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
 {
     switch (setup->bmRequestType & USB_REQUEST_TYPE_MASK) {
         case USB_REQUEST_STANDARD:
@@ -935,7 +936,7 @@ static bool usbd_setup_request_handler(uint8_t busid, struct usb_setup_packet *s
     return true;
 }
 
-static void usbd_class_event_notify_handler(uint8_t busid, uint8_t event, void *arg)
+static RAM_CODE void usbd_class_event_notify_handler(uint8_t busid, uint8_t event, void *arg)
 {
     for (uint8_t i = 0; i < g_usbd_core[busid].intf_offset; i++) {
         struct usbd_interface *intf = g_usbd_core[busid].intf[i];
@@ -1013,7 +1014,7 @@ void usbd_event_reset_handler(uint8_t busid)
     g_usbd_core[busid].event_handler(busid, USBD_EVENT_RESET);
 }
 
-static void __usbd_event_ep0_setup_complete_handler(uint8_t busid, struct usb_setup_packet *setup)
+static RAM_CODE void __usbd_event_ep0_setup_complete_handler(uint8_t busid, struct usb_setup_packet *setup)
 {
     uint8_t *buf;
 
@@ -1094,11 +1095,21 @@ static void __usbd_event_ep0_setup_complete_handler(uint8_t busid, struct usb_se
     }
 }
 
-void usbd_event_ep0_setup_complete_handler(uint8_t busid, uint8_t *psetup)
+RAM_CODE void usbd_event_ep0_setup_complete_handler(uint8_t busid, uint8_t *psetup)
 {
     struct usb_setup_packet *setup = &g_usbd_core[busid].setup;
 
-    memcpy(setup, psetup, 8);
+    // memcpy(setup, psetup, 8);
+    /* setup/psetup 均为 4 字节对齐且固定 8 字节，直接两次 32 位赋值，
+     * 避免调用外部 memcpy（首次执行需从 Flash/ROM 取指，耗时明显）。 */
+    {
+        typedef uint32_t __attribute__((may_alias)) usb_u32_alias_t;
+        usb_u32_alias_t *dst = (usb_u32_alias_t *)setup;
+        const usb_u32_alias_t *src = (const usb_u32_alias_t *)psetup;
+
+        dst[0] = src[0];
+        dst[1] = src[1];
+    }
 
 #ifdef CONFIG_USBDEV_EP0_THREAD
     usb_osal_mq_send(g_usbd_core[busid].usbd_ep0_mq, USB_EP0_STATE_SETUP);
@@ -1107,7 +1118,7 @@ void usbd_event_ep0_setup_complete_handler(uint8_t busid, uint8_t *psetup)
 #endif
 }
 
-static void usbd_event_ep0_in_complete_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
+static RAM_CODE void usbd_event_ep0_in_complete_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     struct usb_setup_packet *setup = &g_usbd_core[busid].setup;
 
@@ -1157,7 +1168,7 @@ static void usbd_event_ep0_in_complete_handler(uint8_t busid, uint8_t ep, uint32
     }
 }
 
-static void usbd_event_ep0_out_complete_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
+static RAM_CODE void usbd_event_ep0_out_complete_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     struct usb_setup_packet *setup = &g_usbd_core[busid].setup;
 
@@ -1199,14 +1210,14 @@ static void usbd_event_ep0_out_complete_handler(uint8_t busid, uint8_t ep, uint3
     }
 }
 
-void usbd_event_ep_in_complete_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
+RAM_CODE void usbd_event_ep_in_complete_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     if (g_usbd_core[busid].tx_msg[ep & 0x7f].cb) {
         g_usbd_core[busid].tx_msg[ep & 0x7f].cb(busid, ep, nbytes);
     }
 }
 
-void usbd_event_ep_out_complete_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
+RAM_CODE void usbd_event_ep_out_complete_handler(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     if (g_usbd_core[busid].rx_msg[ep & 0x7f].cb) {
         g_usbd_core[busid].rx_msg[ep & 0x7f].cb(busid, ep, nbytes);
